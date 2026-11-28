@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>FITRA AI Vehicle Tracking</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3"></script>
+
+<style>
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    background: #101010;
+    color: white;
+    font-family: Arial, sans-serif;
+    text-align: center;
+}
+
+h1 {
+    margin: 12px 0 4px;
+}
+
+#status {
+    color: #00ff88;
+    margin-bottom: 10px;
+}
+
+.camera {
+    position: relative;
+    width: 100%;
+    max-width: 900px;
+    margin: auto;
+    overflow: hidden;
+    background: black;
+}
+
+video {
+    width: 100%;
+    display: block;
+}
+
+canvas {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+}
+
+.dashboard {
+    max-width: 900px;
+    margin: 12px auto;
+    display: flex;
+    justify-content: space-around;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.box {
+    background: #1d1d1d;
+    border-radius: 12px;
+    padding: 12px 20px;
+    min-width: 130px;
+}
+
+.number {
+    font-size: 28px;
+    font-weight: bold;
+}
+
+button {
+    background: #00c853;
+    color: white;
+    border: none;
+    border-radius: 10px;
+    padding: 13px 20px;
+    font-size: 16px;
+    margin: 8px;
+}
+
+button.stop {
+    background: #d50000;
+}
+
+.info {
+    max-width: 900px;
+    margin: 10px auto;
+    padding: 10px;
+    color: #bbb;
+    font-size: 13px;
+}
+</style>
+</head>
+
+<body>
+
+<h1>🚗 FITRA AI VEHICLE TRACKING</h1>
+
+<div id="status">Memuat AI...</div>
+
+<div class="camera">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="canvas"></canvas>
+</div>
+
+<div>
+    <button onclick="startCamera()">📷 MULAI KAMERA</button>
+    <button class="stop" onclick="stopCamera()">⛔ STOP</button>
+</div>
+
+<div class="dashboard">
+
+    <div class="box">
+        <div>🚗 Kendaraan</div>
+        <div class="number" id="vehicleCount">0</div>
+    </div>
+
+    <div class="box">
+        <div>⚡ Kecepatan Max</div>
+        <div class="number">
+            <span id="maxSpeed">0</span> km/h
+        </div>
+    </div>
+
+    <div class="box">
+        <div>📡 Status</div>
+        <div class="number" id="tracking">OFF</div>
+    </div>
+
+</div>
+
+<div class="info">
+    FITRA AI • Vehicle Detection & Tracking
+</div>
+
+<script>
+
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+const statusText = document.getElementById("status");
+const vehicleCount = document.getElementById("vehicleCount");
+const maxSpeedText = document.getElementById("maxSpeed");
+const trackingText = document.getElementById("tracking");
+
+let model = null;
+let stream = null;
+let running = false;
+
+let nextID = 1;
+let vehicles = [];
+
+/*
+    Objek kendaraan yang dideteksi COCO-SSD
+*/
+const vehicleTypes = [
+    "car",
+    "motorcycle",
+    "bus",
+    "truck"
+];
+
+
+/*
+    Memuat model AI
+*/
+async function loadAI() {
+
+    try {
+
+        statusText.innerText = "⏳ Memuat model AI...";
+
+        await tf.ready();
+
+        model = await cocoSsd.load();
+
+        statusText.innerText = "✅ AI siap digunakan";
+
+    } catch (error) {
+
+        console.error(error);
+
+        statusText.innerText =
+            "❌ Gagal memuat AI";
+
+    }
+}
+
+
+/*
+    Memulai kamera
+*/
+async function startCamera() {
+
+    if (!model) {
+        alert("AI masih dimuat. Tunggu sebentar.");
+        return;
+    }
+
+    try {
+
+        stream = await navigator.mediaDevices.getUserMedia({
+
+            video: {
+                facingMode: {
+                    ideal: "environment"
+                },
+
+                width: {
+                    ideal: 1280
+                },
+
+                height: {
+                    ideal: 720
+                }
+            },
+
+            audio: false
+
+        });
+
+        video.srcObject = stream;
+
+        await video.play();
+
+        running = true;
+
+        trackingText.innerText = "ON";
+
+        resizeCanvas();
+
+        detectVehicles();
+
+    } catch (error) {
+
+        console.error(error);
+
+        alert(
+            "Kamera tidak bisa dibuka.\n\n" +
+            "Pastikan izin kamera sudah diberikan."
+        );
+
+    }
+}
+
+
+/*
+    Menghentikan kamera
+*/
+function stopCamera() {
+
+    running = false;
+
+    if (stream) {
+
+        stream.getTracks().forEach(track => {
+            track.stop();
+        });
+
+        stream = null;
+    }
+
+    video.srcObject = null;
+
+    trackingText.innerText = "OFF";
+
+    ctx.clearRect(
+        0,
+        0,
+        canvas.width,
+        canvas.height
+    );
+
+}
+
+
+/*
+    Ukuran canvas mengikuti video
+*/
+function resizeCanvas() {
+
+    if (video.videoWidth === 0) return;
+
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+}
+
+
+/*
+    Menghitung jarak titik tengah
+*/
+function distance(x1, y1, x2, y2) {
+
+    return Math.sqrt(
+        Math.pow(x2 - x1, 2) +
+        Math.pow(y2 - y1, 2)
+    );
+
+}
+
+
+/*
+    Mencari kendaraan sebelumnya
+*/
+function findVehicle(cx, cy) {
+
+    let closest = null;
+    let minDistance = Infinity;
+
+    for (const v of vehicles) {
+
+        const d = distance(
+            cx,
+            cy,
+            v.cx,
+            v.cy
+        );
+
+        if (d < minDistance) {
+
+            minDistance = d;
+            closest = v;
+
+        }
+
+    }
+
+    /*
+        Toleransi perpindahan pixel
+    */
+    if (minDistance < 120) {
+
+        return closest;
+
+    }
+
+    return null;
+}
+
+
+/*
+    Deteksi kendaraan
+*/
+async function detectVehicles() {
+
+    if (!running) return;
+
+    if (video.readyState < 2) {
+
+        requestAnimationFrame(detectVehicles);
+
+        return;
+    }
+
+    resizeCanvas();
+
+    try {
+
+        const predictions =
+            await model.detect(video);
+
+        ctx.clearRect(
+            0,
+            0,
+            canvas.width,
+            canvas.height
+        );
+
+        const detected = [];
+
+        for (const prediction of predictions) {
+
+            if (!vehicleTypes.includes(
+                prediction.class
+            )) {
+                continue;
+            }
+
+            /*
+                Confidence minimal 50%
+            */
+            if (prediction.score < 0.50) {
+                continue;
+            }
+
+            const [
+                x,
+                y,
+                width,
+                height
+            ] = prediction.bbox;
+
+            const cx = x + width / 2;
+            const cy = y + height / 2;
+
+            let oldVehicle =
+                findVehicle(cx, cy);
+
+            let id;
+
+            if (oldVehicle) {
+
+                id = oldVehicle.id;
+
+            } else {
+
+                id = nextID++;
+
+            }
+
+            detected.push({
+
+                id: id,
+
+                cx: cx,
+                cy: cy,
+
+                x: x,
+                y: y,
+
+                width: width,
+                height: height,
+
+                class: prediction.class,
+
+                score: prediction.score,
+
+                old: oldVehicle
+
+            });
+
+        }
+
+
+        /*
+            Hitung kecepatan sederhana
+        */
+
+        let maxSpeed = 0;
+
+        for (const v of detected) {
+
+            let speed = 0;
+
+            if (v.old) {
+
+                const pixelDistance =
+                    distance(
+                        v.cx,
+                        v.cy,
+                        v.old.cx,
+                        v.old.cy
+                    );
+
+                /*
+                    Faktor perkiraan.
+
+                    INI BUKAN SPEEDOMETER
+                    GPS. Untuk hasil nyata,
+                    kamera harus dikalibrasi.
+                */
+
+                speed =
+                    pixelDistance * 0.45;
+
+            }
+
+            v.speed = Math.round(speed);
+
+            if (v.speed > maxSpeed) {
+
+                maxSpeed = v.speed;
+
+            }
+
+            drawVehicle(v);
+
+        }
+
+
+        vehicles = detected;
+
+        vehicleCount.innerText =
+            detected.length;
+
+        maxSpeedText.innerText =
+            maxSpeed;
+
+    } catch (error) {
+
+        console.error(error);
+
+    }
+
+    if (running) {
+
+        requestAnimationFrame(
+            detectVehicles
+        );
+
+    }
+
+}
+
+
+/*
+    Menggambar kotak kendaraan
+*/
+function drawVehicle(v) {
+
+    ctx.strokeStyle = "#00ff66";
+    ctx.lineWidth = 3;
+
+    ctx.strokeRect(
+        v.x,
+        v.y,
+        v.width,
+        v.height
+    );
+
+
+    /*
+        Background label
+    */
+
+    const label =
+        "ID " +
+        v.id +
+        " | " +
+        translateVehicle(v.class) +
+        " | " +
+        v.speed +
+        " km/h";
+
+
+    ctx.font =
+        "bold 16px Arial";
+
+    const textWidth =
+        ctx.measureText(label).width;
+
+
+    ctx.fillStyle =
+        "rgba(0,0,0,0.75)";
+
+    ctx.fillRect(
+        v.x,
+        Math.max(0, v.y - 28),
+        textWidth + 12,
+        28
+    );
+
+
+    /*
+        Tulisan
+    */
+
+    ctx.fillStyle =
+        "#00ff66";
+
+    ctx.fillText(
+        label,
+        v.x + 6,
+        Math.max(19, v.y - 8)
+    );
+
+}
+
+
+/*
+    Terjemahkan jenis kendaraan
+*/
+function translateVehicle(type) {
+
+    if (type === "car")
+        return "MOBIL";
+
+    if (type === "motorcycle")
+        return "MOTOR";
+
+    if (type === "bus")
+        return "BUS";
+
+    if (type === "truck")
+        return "TRUK";
+
+    return type.toUpperCase();
+
+}
+
+
+/*
+    Jalankan AI saat halaman dibuka
+*/
+loadAI();
+
+</script>
+
+</body>
+  </html>
